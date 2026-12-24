@@ -1,0 +1,53 @@
+name: SkyDive pairing test
+on:
+  push:
+    paths: ['.github/workflows/pair.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.event.repository.private == false
+    runs-on: xcode-27
+    timeout-minutes: 50
+    steps:
+      - name: Fetch verified WireGuard branch
+        run: |
+          git init .
+          git fetch --depth=1 https://github.com/JuanQuenga/skydive-ios.git refs/pull/14/head
+          test "$(git rev-parse FETCH_HEAD)" = "1f26b54e2a99138ddcc600ef74f231076ba1f708"
+          git checkout --detach FETCH_HEAD
+      - name: Apply upstream OPACK fix to the build copy
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/jkcoxson/idevice/6fb49aeb33e8e27f2e52267729b631e53c87e1d9/idevice/src/remote_pairing/opack.rs -o opack.rs
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib
+          script = Path('Scripts/build-glide-pairing.sh')
+          s = script.read_text()
+          anchor = "lock = Path('Rust/Cargo.lock')"
+          assert s.count(anchor) == 1
+          patch = '''
+          decoder = Path("Vendor/idevice/idevice/src/remote_pairing/opack.rs")
+          replacement = (project / "opack.rs").read_bytes()
+          assert hashlib.sha256(decoder.read_bytes()).hexdigest() == "57c3184f43fede906a8eed417f0622d79dcfd476556445cf93642b3707dbabad"
+          assert hashlib.sha256(replacement).hexdigest() == "3001ea414840f6bd412d453ea87a4e2f086afc5089abca7a0b0287969e70290c"
+          decoder.write_bytes(replacement)
+          '''
+          script.write_text(s.replace(anchor, patch + anchor))
+          PY
+      - name: Install build tools
+        run: |
+          brew install xcodegen ripgrep
+          if ! command -v rustup >/dev/null 2>&1; then
+            brew install rustup
+            echo "$(brew --prefix rustup)/bin" >> "$GITHUB_PATH"
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: bash Scripts/build-macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SkyDive-WireGuard-pairing-test
+          path: .build/cell-use-demo-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 1
